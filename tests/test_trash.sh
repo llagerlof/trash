@@ -209,6 +209,23 @@ grep -qF ".restore-index" "$workdir/legacy-menu" && fail "Control directory must
 assert_file "$workdir/legacy-here/legacy.txt"
 assert_file "$rtrash/fresh.txt"
 
+# Cancelling the legacy picker returns to the main list
+echo "legacy2" > "$rtrash/legacy2.txt"
+cat > "$workdir/stub.sh" <<'STUB'
+n=$(cat "$STUB_COUNT" 2>/dev/null || echo 0)
+echo $((n + 1)) > "$STUB_COUNT"
+case $n in
+    0) head -n1 ;;
+    *) cat >/dev/null ;;
+esac
+STUB
+export STUB_COUNT="$workdir/stub-count"
+TRASH_FZF="bash $workdir/stub.sh" run_trash --restore </dev/null >/dev/null
+[ "$(cat "$STUB_COUNT")" -eq 3 ] || fail "Expected main list to be shown again after cancelling legacy picker"
+assert_file "$rtrash/legacy2.txt"
+rm "$rtrash/legacy2.txt"
+unset STUB_COUNT
+
 # No legacy option without legacy items
 TRASH_FZF='cat > "'"$workdir"'/menu2"' run_trash --restore </dev/null >/dev/null
 grep -qF "Legacy items" "$workdir/menu2" && fail "Did not expect a legacy option"
