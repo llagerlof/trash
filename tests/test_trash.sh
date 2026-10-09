@@ -25,7 +25,7 @@ trap 'rm -rf "$workdir"' EXIT
 
 # Version output
 version_output="$($trash_script --version)"
-[ "$version_output" = "Trash 1.5.1" ] || fail "Expected version output to be 'Trash 1.5.1'"
+[ "$version_output" = "Trash 1.6.0" ] || fail "Expected version output to be 'Trash 1.6.0'"
 
 # Bash completion output should be compatible with bash-completion fallback loaders
 completion_output="$($trash_script --print-completion bash)"
@@ -104,5 +104,113 @@ mkdir -p "$src_dir/tree/sub"
 if "$trash_script" "$src_dir/tree" "$src_dir/tree/sub" >/dev/null 2>&1; then
     fail "Expected self-move guard to fail"
 fi
+
+# ---- Restore history ----
+rhome="$workdir/rhome"
+rtrash="$rhome/.trash"
+rindex="$rtrash/.restore-index"
+rsrc="$workdir/rsrc"
+mkdir -p "$rhome" "$rsrc"
+
+run_trash() {
+    HOME="$rhome" "$trash_script" "$@"
+}
+
+record_count() {
+    local n=0 f
+    for f in "$rindex"/*; do
+        [ -e "$f" ] && n=$((n + 1))
+    done
+    echo "$n"
+}
+
+# Custom destination is not recorded
+echo "x" > "$rsrc/custom.txt"
+run_trash "$rsrc/custom.txt" "$dest_dir" >/dev/null
+[ ! -d "$rindex" ] || [ "$(record_count)" -eq 0 ] || fail "Expected custom destination not to be recorded"
+
+# Default trash records absolute original paths (relative source resolved)
+echo "one" > "$rsrc/one.txt"
+(cd "$rsrc" && HOME="$rhome" "$trash_script" one.txt >/dev/null)
+[ "$(record_count)" -eq 1 ] || fail "Expected one restore record"
+grep -qF "$rsrc/one.txt"$'\t'"one.txt" "$rindex"/* || fail "Expected record with absolute original path"
+
+# Restore single file to its original place (default answer)
+echo "" | TRASH_FZF='grep -F one.txt' run_trash --restore >/dev/null
+assert_file "$rsrc/one.txt"
+[ ! -e "$rtrash/one.txt" ] || fail "Expected one.txt to leave the trash"
+[ "$(record_count)" -eq 0 ] || fail "Expected record removed after restore"
+
+# Multi-source run is one entry; restore recreates missing parent directory
+mkdir -p "$rsrc/books" "$rsrc/dir1/sub"
+echo "a" > "$rsrc/books/a.mobi"
+echo "b" > "$rsrc/books/b.mobi"
+echo "c" > "$rsrc/books/c.mobi"
+run_trash "$rsrc/dir1" "$rsrc/books/"*.mobi >/dev/null
+[ "$(record_count)" -eq 1 ] || fail "Expected a single record for a multi-source run"
+rmdir "$rsrc/books"
+listing="$(echo "" | TRASH_FZF='tee "'"$workdir"'/menu" | head -n1' run_trash --restore)"
+grep -qF "dir1" "$workdir/menu" || fail "Expected menu to list the run"
+assert_dir "$rsrc/dir1/sub"
+assert_file "$rsrc/books/a.mobi"
+assert_file "$rsrc/books/c.mobi"
+[ "$(record_count)" -eq 0 ] || fail "Expected multi-source record removed"
+case "$listing" in *"4 items restored"*) ;; *) fail "Expected 4 restored items" ;; esac
+
+# Glob label groups files under the same parent
+run_trash "$rsrc/books/"*.mobi >/dev/null
+echo "" | TRASH_FZF='cat > "'"$workdir"'/menu"' run_trash --restore >/dev/null
+grep -qF "$rsrc/books/{a.mobi, b.mobi, +1 more}" "$workdir/menu" || fail "Expected grouped label"
+echo "" | TRASH_FZF='head -n1' run_trash --restore >/dev/null
+
+# Restore to current directory
+echo "cwd" > "$rsrc/cwd.txt"
+run_trash "$rsrc/cwd.txt" >/dev/null
+mkdir -p "$workdir/here"
+(cd "$workdir/here" && echo "c" | TRASH_FZF='head -n1' HOME="$rhome" "$trash_script" --restore >/dev/null)
+assert_file "$workdir/here/cwd.txt"
+[ ! -e "$rsrc/cwd.txt" ] || fail "Expected cwd restore not to touch the original place"
+
+# Conflict: default answer aborts
+echo "old" > "$rsrc/conf.txt"
+run_trash "$rsrc/conf.txt" >/dev/null
+echo "new" > "$rsrc/conf.txt"
+if printf '\n\n' | TRASH_FZF='head -n1' run_trash --restore >/dev/null; then
+    fail "Expected aborted restore to fail"
+fi
+[ "$(cat "$rsrc/conf.txt")" = "new" ] || fail "Expected abort to keep the existing file"
+assert_file "$rtrash/conf.txt"
+
+# Conflict: overwrite moves the existing file to the trash with its own record
+printf '\no\n' | TRASH_FZF='head -n1' run_trash --restore >/dev/null
+[ "$(cat "$rsrc/conf.txt")" = "old" ] || fail "Expected overwrite to restore the trashed file"
+[ "$(cat "$rtrash/conf-2.txt")" = "new" ] || fail "Expected replaced file to be in the trash"
+[ "$(record_count)" -eq 1 ] || fail "Expected replaced file to have its own record"
+rm -f "$rsrc/conf.txt"
+echo "" | TRASH_FZF='head -n1' run_trash --restore >/dev/null
+[ "$(cat "$rsrc/conf.txt")" = "new" ] || fail "Expected replaced file to be restorable"
+
+# Stale record is pruned
+echo "stale" > "$rsrc/stale.txt"
+run_trash "$rsrc/stale.txt" >/dev/null
+rm "$rtrash/stale.txt"
+out="$(TRASH_FZF='cat' run_trash --restore </dev/null)"
+case "$out" in *"Nothing to restore"*) ;; *) fail "Expected nothing to restore" ;; esac
+[ "$(record_count)" -eq 0 ] || fail "Expected stale record to be pruned"
+
+# Legacy items: option shown first, control dir hidden, restored to cwd
+echo "legacy" > "$rtrash/legacy.txt"
+echo "new" > "$rsrc/fresh.txt"
+run_trash "$rsrc/fresh.txt" >/dev/null
+mkdir -p "$workdir/legacy-here"
+(cd "$workdir/legacy-here" && TRASH_FZF='tee -a "'"$workdir"'/legacy-menu" | head -n1' HOME="$rhome" "$trash_script" --restore </dev/null >/dev/null)
+head -n1 "$workdir/legacy-menu" | grep -qF "[Legacy items without history (1)]" || fail "Expected legacy option first"
+grep -qF ".restore-index" "$workdir/legacy-menu" && fail "Control directory must not be listed"
+assert_file "$workdir/legacy-here/legacy.txt"
+assert_file "$rtrash/fresh.txt"
+
+# No legacy option without legacy items
+TRASH_FZF='cat > "'"$workdir"'/menu2"' run_trash --restore </dev/null >/dev/null
+grep -qF "Legacy items" "$workdir/menu2" && fail "Did not expect a legacy option"
 
 echo "OK"

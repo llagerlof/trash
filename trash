@@ -1,10 +1,16 @@
 #!/bin/bash
 
-VERSION="1.5.1"
+VERSION="1.6.0"
 
 # A script that safely moves files and directories to a destination folder
 # without overwriting existing items.
 # Supports multiple files or directories as arguments.
+# Runs that use the default trash directory are recorded so they can be
+# restored later with --restore.
+
+TRASH_DIR="${HOME}/.trash"
+INDEX_DIR="${TRASH_DIR}/.restore-index"
+LEGACY_ID="__legacy__"
 
 # Function to add a suffix before the file extension
 add_suffix_before_extension() {
@@ -28,6 +34,73 @@ add_suffix_before_extension() {
     fi
 }
 
+# Moves $1 into directory $2 using the first free name.
+# On success, sets MOVED_PATH to the final path.
+move_to_dest() {
+    local src=$1
+    local dest=$2
+    local base new_base new_dest_path
+    local count=2
+
+    base=$(basename -- "$src")
+    new_dest_path="$dest/$base"
+    while [ -e "$new_dest_path" ] || [ -L "$new_dest_path" ]; do
+        if [ -d "$src" ] && [ ! -L "$src" ]; then
+            new_dest_path="$dest/${base}-${count}"
+        else
+            new_base=$(add_suffix_before_extension "$base" "$count")
+            new_dest_path="$dest/$new_base"
+        fi
+        ((count++))
+    done
+
+    if mv -- "$src" "$new_dest_path"; then
+        MOVED_PATH="$new_dest_path"
+        return 0
+    fi
+    return 1
+}
+
+# Prints the absolute path of $1 without resolving the final component.
+abs_path() {
+    local dir base
+    dir=$(cd -- "$(dirname -- "$1")" && pwd) || return 1
+    base=$(basename -- "$1")
+    if [ "$dir" = "/" ]; then
+        echo "/$base"
+    else
+        echo "$dir/$base"
+    fi
+}
+
+# Restore history: one record file per run in $INDEX_DIR.
+# Line 1: "# <date>", then "<original absolute path>\t<name inside trash>".
+RUN_ENTRIES=()
+
+record_add() {
+    local original=$1
+    local name=$2
+    case "$original$name" in
+        *$'\t'*|*$'\n'*)
+            echo "Warning: not recording restore history for a path with a tab or newline: $original"
+            return
+            ;;
+    esac
+    RUN_ENTRIES+=("$original"$'\t'"$name")
+}
+
+record_flush() {
+    local record
+    [ ${#RUN_ENTRIES[@]} -gt 0 ] || return 0
+    mkdir -p -- "$INDEX_DIR" || { echo "Warning: could not create $INDEX_DIR"; return 1; }
+    record=$(mktemp "$INDEX_DIR/$(date +%Y%m%dT%H%M%S%N)-XXXXXX") || { echo "Warning: could not write restore history"; return 1; }
+    {
+        echo "# $(date '+%Y-%m-%d %H:%M:%S')"
+        printf '%s\n' "${RUN_ENTRIES[@]}"
+    } > "$record"
+    RUN_ENTRIES=()
+}
+
 usage() {
     echo "Trash $VERSION"
     echo "This cli program moves files/directories to ~/.trash/"
@@ -35,9 +108,11 @@ usage() {
     echo "> Usage example:"
     echo "  $ trash oldfile.txt"
     echo "  $ trash /the/full/path/that_undesired_directory"
+    echo "  $ trash --restore"
     echo "> Syntax:"
     echo "  $ trash <source>... [destination_directory]"
     echo "  $ trash <source>... -d destination_directory"
+    echo "  $ trash --restore"
     echo "  $ trash -h|--help"
     echo "  $ trash --version"
 }
@@ -64,7 +139,7 @@ _trash_complete() {
     fi
 
     if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-d -h --help --version --print-completion" -- "$cur") )
+        COMPREPLY=( $(compgen -W "-d -h --help --version --restore --print-completion" -- "$cur") )
         return 0
     fi
 
@@ -73,6 +148,311 @@ _trash_complete() {
 
 complete -o filenames -F _trash_complete trash
 EOF
+}
+
+# Reads "id\tlabel" lines on stdin and prints the selected lines.
+# $1 is the prompt, $2 an optional fzf preview command.
+pick_lines() {
+    local prompt=$1
+    local preview=${2:-}
+    local -a lines labels
+    local line choice
+
+    if [ -n "${TRASH_FZF:-}" ]; then
+        bash -c "$TRASH_FZF"
+        return 0
+    fi
+
+    if command -v fzf >/dev/null 2>&1; then
+        local -a opts=(--multi --delimiter=$'\t' --with-nth=2.. --prompt="$prompt> "
+            --header="TAB: select multiple, ENTER: restore, ESC: cancel")
+        if [ -n "$preview" ]; then
+            opts+=(--preview="$preview")
+        fi
+        fzf "${opts[@]}"
+        return 0
+    fi
+
+    # Fallback menu when fzf is not installed (single selection)
+    mapfile -t lines
+    for line in "${lines[@]}"; do
+        labels+=("${line#*$'\t'}")
+    done
+    PS3="$prompt (number, empty to cancel): "
+    select choice in "${labels[@]}"; do
+        if [ -n "$choice" ]; then
+            echo "${lines[$((REPLY - 1))]}"
+        fi
+        break
+    done < /dev/tty >&2
+}
+
+# Moves each R_SRC[i] to R_DST[i], asking before replacing existing paths.
+# Replaced paths are moved to the trash (recorded as a new run).
+# Sets R_OK[i]=1 for each restored item. Returns 1 if the user aborted.
+restore_items() {
+    local i dst answer original
+    local -a conflicts=()
+    R_OK=()
+
+    for i in "${!R_SRC[@]}"; do
+        if [ -e "${R_DST[$i]}" ] || [ -L "${R_DST[$i]}" ]; then
+            conflicts+=("$i")
+        fi
+    done
+
+    if [ ${#conflicts[@]} -gt 0 ]; then
+        echo "The following destination(s) already exist:"
+        for i in "${conflicts[@]}"; do
+            echo "  ${R_DST[$i]}"
+        done
+        printf "[A]bort / [o]verwrite? "
+        read -r answer || answer=""
+        case "$answer" in
+            o|O|overwrite)
+                ;;
+            *)
+                echo "Restoration aborted."
+                restore_aborted=1
+                return 1
+                ;;
+        esac
+
+        for i in "${conflicts[@]}"; do
+            original=${R_DST[$i]}
+            if move_to_dest "$original" "$TRASH_DIR"; then
+                echo "Moved existing $original to $MOVED_PATH"
+                record_add "$original" "$(basename -- "$MOVED_PATH")"
+            else
+                echo "Failed to move existing $original to the trash"
+            fi
+        done
+        record_flush
+    fi
+
+    for i in "${!R_SRC[@]}"; do
+        dst=${R_DST[$i]}
+        if [ -e "$dst" ] || [ -L "$dst" ]; then
+            echo "Destination exists, not restoring: $dst"
+            ((restore_failures++))
+            continue
+        fi
+        if mkdir -p -- "$(dirname -- "$dst")" && mv -- "${R_SRC[$i]}" "$dst"; then
+            echo "Restored $dst"
+            R_OK[$i]=1
+            ((restore_successes++))
+        else
+            echo "Failed to restore: $dst"
+            ((restore_failures++))
+        fi
+    done
+    return 0
+}
+
+# Prints a short label for a list of original paths.
+make_label() {
+    local -a paths=("$@")
+    local parent first second
+    local p same_parent=1
+
+    if [ ${#paths[@]} -eq 1 ]; then
+        echo "${paths[0]}"
+        return
+    fi
+
+    parent=$(dirname -- "${paths[0]}")
+    for p in "${paths[@]}"; do
+        if [ "$(dirname -- "$p")" != "$parent" ]; then
+            same_parent=0
+            break
+        fi
+    done
+
+    if [ $same_parent -eq 1 ]; then
+        first=$(basename -- "${paths[0]}")
+        second=$(basename -- "${paths[1]}")
+        [ "$parent" = "/" ] && parent=""
+        if [ ${#paths[@]} -eq 2 ]; then
+            echo "$parent/{$first, $second}"
+        else
+            echo "$parent/{$first, $second, +$((${#paths[@]} - 2)) more}"
+        fi
+    else
+        echo "${paths[0]} (+$((${#paths[@]} - 1)) more)"
+    fi
+}
+
+restore_record() {
+    local id=$1
+    local record="$INDEX_DIR/$id"
+    local header line original name answer i
+    local -a originals=() names=() keep=()
+
+    if [ ! -f "$record" ]; then
+        echo "Restore record not found: $id"
+        ((restore_failures++))
+        return
+    fi
+
+    {
+        IFS= read -r header
+        while IFS= read -r line; do
+            [[ "$line" == *$'\t'* ]] || continue
+            original=${line%%$'\t'*}
+            name=${line#*$'\t'}
+            if [ ! -e "$TRASH_DIR/$name" ] && [ ! -L "$TRASH_DIR/$name" ]; then
+                echo "No longer in the trash: $original"
+                ((restore_failures++))
+                continue
+            fi
+            originals+=("$original")
+            names+=("$name")
+        done
+    } < "$record"
+
+    if [ ${#names[@]} -eq 0 ]; then
+        rm -f -- "$record"
+        return
+    fi
+
+    echo "Restoring: $(make_label "${originals[@]}")"
+    printf "Restore to: [O]riginal location / [c]urrent directory (%s)? " "$PWD"
+    read -r answer || answer=""
+
+    R_SRC=()
+    R_DST=()
+    for i in "${!names[@]}"; do
+        R_SRC+=("$TRASH_DIR/${names[$i]}")
+        case "$answer" in
+            c|C|current)
+                R_DST+=("$PWD/$(basename -- "${originals[$i]}")")
+                ;;
+            *)
+                R_DST+=("${originals[$i]}")
+                ;;
+        esac
+    done
+
+    restore_items || return
+
+    for i in "${!names[@]}"; do
+        if [ -z "${R_OK[$i]:-}" ]; then
+            keep+=("${originals[$i]}"$'\t'"${names[$i]}")
+        fi
+    done
+
+    if [ ${#keep[@]} -eq 0 ]; then
+        rm -f -- "$record"
+    else
+        {
+            echo "$header"
+            printf '%s\n' "${keep[@]}"
+        } > "$record"
+    fi
+}
+
+restore_legacy() {
+    local -a items=("$@")
+    local selected line name
+
+    selected=$(for name in "${items[@]}"; do printf '%s\t%s\n' "$name" "$name"; done \
+        | pick_lines "legacy items (restored to $PWD)")
+    [ -n "$selected" ] || return
+
+    R_SRC=()
+    R_DST=()
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        name=${line%%$'\t'*}
+        R_SRC+=("$TRASH_DIR/$name")
+        R_DST+=("$PWD/$name")
+    done <<< "$selected"
+
+    restore_items
+}
+
+restore_main() {
+    local -A referenced=()
+    local -a records menu=() legacy=() originals
+    local record k line original name header entry selected id preview
+
+    restore_successes=0
+    restore_failures=0
+    restore_aborted=0
+
+    shopt -s nullglob dotglob
+
+    # Newest records first; drop records whose items are all gone
+    records=("$INDEX_DIR"/*)
+    for ((k = ${#records[@]} - 1; k >= 0; k--)); do
+        record=${records[$k]}
+        [ -f "$record" ] || continue
+        originals=()
+        header=""
+        {
+            IFS= read -r header
+            while IFS= read -r line; do
+                [[ "$line" == *$'\t'* ]] || continue
+                original=${line%%$'\t'*}
+                name=${line#*$'\t'}
+                referenced["$name"]=1
+                if [ -e "$TRASH_DIR/$name" ] || [ -L "$TRASH_DIR/$name" ]; then
+                    originals+=("$original")
+                fi
+            done
+        } < "$record"
+        if [ ${#originals[@]} -eq 0 ]; then
+            rm -f -- "$record"
+            continue
+        fi
+        menu+=("$(basename -- "$record")"$'\t'"${header#\# }  $(make_label "${originals[@]}")")
+    done
+
+    # Items trashed before restore history existed
+    if [ -d "$TRASH_DIR" ]; then
+        for entry in "$TRASH_DIR"/*; do
+            name=$(basename -- "$entry")
+            [ "$entry" = "$INDEX_DIR" ] && continue
+            [ -n "${referenced[$name]:-}" ] && continue
+            legacy+=("$name")
+        done
+    fi
+
+    if [ ${#legacy[@]} -gt 0 ]; then
+        menu=("$LEGACY_ID"$'\t'"[Legacy items without history (${#legacy[@]})]" "${menu[@]}")
+    fi
+
+    if [ ${#menu[@]} -eq 0 ]; then
+        echo "Nothing to restore"
+        return 0
+    fi
+
+    preview="f=$(printf '%q' "$INDEX_DIR")/{1}; if [ -f \"\$f\" ]; then tail -n +2 \"\$f\" | cut -f1; else echo 'Items trashed before restore history existed.'; echo 'They are restored to the current directory.'; fi"
+    selected=$(printf '%s\n' "${menu[@]}" | pick_lines "restore" "$preview")
+    [ -n "$selected" ] || return 0
+
+    # Selection is read on fd 3 so prompts keep reading the user's stdin
+    while IFS= read -r line <&3; do
+        [ -n "$line" ] || continue
+        id=${line%%$'\t'*}
+        if [ "$id" = "$LEGACY_ID" ]; then
+            restore_legacy "${legacy[@]}"
+        else
+            restore_record "$id"
+        fi
+    done 3<<< "$selected"
+
+    echo "-----------------------------------"
+    echo "Restore Summary:"
+    echo "  $restore_successes items restored successfully"
+    if [ $restore_failures -gt 0 ]; then
+        echo "  $restore_failures items failed to restore"
+    fi
+
+    if [ $restore_failures -gt 0 ] || [ $restore_aborted -gt 0 ]; then
+        return 1
+    fi
+    return 0
 }
 
 # Main script starts here
@@ -89,6 +469,15 @@ fi
 if [ "$1" = "--version" ]; then
     version
     exit 0
+fi
+
+if [ "$1" = "--restore" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "Error: --restore does not take arguments" >&2
+        exit 1
+    fi
+    restore_main
+    exit $?
 fi
 
 if [ "$1" = "--print-completion" ]; then
@@ -143,7 +532,7 @@ else
         dest="$last_source"
         unset 'sources[$last_index]'
     else
-        dest="${HOME}/.trash"
+        dest="$TRASH_DIR"
     fi
 fi
 
@@ -155,7 +544,7 @@ fi
 
 # Create or validate destination directory
 if [ ! -d "$dest" ]; then
-    if [ "$dest" = "${HOME}/.trash" ]; then
+    if [ "$dest" = "$TRASH_DIR" ]; then
         mkdir -p "$dest" || { echo "Failed to create default trash directory at $dest"; exit 1; }
         echo "Created default trash directory at $dest"
     else
@@ -169,6 +558,17 @@ if [ ! -d "$dest" ]; then
     exit 1
 fi
 
+# Only moves into the default trash are recorded for --restore
+record_run=0
+dest_real=$(cd "$dest" && pwd -P)
+if [ -d "$TRASH_DIR" ] && [ "$dest_real" = "$(cd "$TRASH_DIR" && pwd -P)" ]; then
+    record_run=1
+fi
+index_real=""
+if [ -d "$INDEX_DIR" ]; then
+    index_real=$(cd "$INDEX_DIR" && pwd -P)
+fi
+
 success_count=0
 failure_count=0
 
@@ -179,27 +579,7 @@ for src in "${sources[@]}"; do
         continue
     fi
 
-    if [ -L "$src" ]; then
-        base=$(basename "$src")
-        new_dest_path="$dest/$base"
-        count=2
-        while [ -e "$new_dest_path" ] || [ -L "$new_dest_path" ]; do
-            new_base=$(add_suffix_before_extension "$base" "$count")
-            new_dest_path="$dest/$new_base"
-            ((count++))
-        done
-        if mv -- "$src" "$new_dest_path"; then
-            echo "Moved to $new_dest_path"
-            ((success_count++))
-        else
-            echo "Failed to move: $src"
-            ((failure_count++))
-        fi
-        continue
-    fi
-
-    if [ -d "$src" ]; then
-        dest_real=$(cd "$dest" && pwd -P)
+    if [ -d "$src" ] && [ ! -L "$src" ]; then
         src_parent=$(cd "$(dirname "$src")" && pwd -P)
         src_real="$src_parent/$(basename "$src")"
         case "$dest_real" in
@@ -209,46 +589,35 @@ for src in "${sources[@]}"; do
                 continue
                 ;;
         esac
+        if [ -n "$index_real" ] && [ "$src_real" = "$index_real" ]; then
+            echo "Refusing to move the restore history directory: $src"
+            ((failure_count++))
+            continue
+        fi
     fi
 
-    if [ -f "$src" ]; then
-        base=$(basename "$src")
-        new_dest_path="$dest/$base"
-        count=2
-        while [ -e "$new_dest_path" ] || [ -L "$new_dest_path" ]; do
-            new_base=$(add_suffix_before_extension "$base" "$count")
-            new_dest_path="$dest/$new_base"
-            ((count++))
-        done
-        if mv -- "$src" "$new_dest_path"; then
-            echo "Moved to $new_dest_path"
-            ((success_count++))
-        else
-            echo "Failed to move: $src"
-            ((failure_count++))
-        fi
-
-    elif [ -d "$src" ]; then
-        base=$(basename "$src")
-        new_dest_path="$dest/$base"
-        count=2
-        while [ -e "$new_dest_path" ] || [ -L "$new_dest_path" ]; do
-            new_dest_path="$dest/${base}-${count}"
-            ((count++))
-        done
-        if mv -- "$src" "$new_dest_path"; then
-            echo "Moved to $new_dest_path"
-            ((success_count++))
-        else
-            echo "Failed to move: $src"
-            ((failure_count++))
-        fi
-
-    else
+    if [ ! -L "$src" ] && [ ! -f "$src" ] && [ ! -d "$src" ]; then
         echo "The source is neither a file, directory, nor symlink: $src"
+        ((failure_count++))
+        continue
+    fi
+
+    original=$(abs_path "$src")
+    if move_to_dest "$src" "$dest"; then
+        echo "Moved to $MOVED_PATH"
+        ((success_count++))
+        if [ $record_run -eq 1 ] && [ -n "$original" ]; then
+            record_add "$original" "$(basename -- "$MOVED_PATH")"
+        fi
+    else
+        echo "Failed to move: $src"
         ((failure_count++))
     fi
 done
+
+if [ $record_run -eq 1 ]; then
+    record_flush
+fi
 
 # Print summary
 echo "-----------------------------------"

@@ -13,6 +13,7 @@ This utility works similar to a "trash" or "safe move" operation, ensuring that 
 - Preserves file extensions when renaming
 - Uses a default trash location if no destination is specified
 - Provides informative error messages
+- Remembers where trashed items came from and restores them with `trash --restore` (interactive picker via `fzf`)
 
 ## Installation
 
@@ -74,6 +75,7 @@ sudo chmod +x /usr/local/bin/trash
 ```bash
 ./trash <source>... [destination_directory]
 ./trash <source>... -d destination_directory
+./trash --restore
 ./trash -h|--help
 ./trash --version
 ./trash --print-completion bash
@@ -89,6 +91,7 @@ sudo chmod +x /usr/local/bin/trash
   - If provided, it must already exist
   - If the last argument is an existing directory, it is treated as the destination
 - `-d destination_directory`: (Optional) Explicitly sets the destination directory
+- `--restore`: Interactively restore items from `~/.trash` (see [Restoring](#restoring))
 - `--print-completion bash`: Prints a Bash completion definition. This is useful on systems where `bash-completion` auto-loads completions for commands named `trash`.
 
 ### Examples
@@ -114,6 +117,9 @@ trash ./-h
 trash ./--help
 trash ./-d /some/destination
 
+# Pick previously trashed items and put them back
+trash --restore
+
 # Show the current version
 trash --version
 
@@ -132,7 +138,36 @@ trash --print-completion bash
 - Sources that do not exist cause a non-zero exit
 - If some sources move successfully and others fail, the script still exits non-zero
 
+## Restoring
+
+Every run that moves items into the default `~/.trash` is recorded, so it can be undone later:
+
+```bash
+trash /tmp/mytestdir
+trash teste.txt
+trash ~/books/*.mobi
+trash --restore
+```
+
+`trash --restore` opens `fzf` (newest first) with one entry per command, for example:
+
+```
+2026-10-09 10:25:12  /home/lawrence/books/{a.mobi, b.mobi, +3 more}
+2026-10-09 10:24:40  /home/lawrence/teste.txt
+2026-10-09 10:24:31  /tmp/mytestdir
+```
+
+- Use `TAB` to select several entries; the preview shows every path in the entry.
+- For each entry you are asked whether to restore to the **original location** (default) or to the **current directory**.
+- Missing parent directories are recreated.
+- If a destination already exists, you are asked to **abort** (default) or **overwrite**. Overwriting never deletes anything: the existing item is moved to the trash first (and can itself be restored).
+- Items trashed before this feature existed have no history. When there are any, the first option is `[Legacy items without history (N)]`; choosing it lists them, and the selected ones are restored to the current directory.
+- Runs with a custom destination (`-d dir` or a last-argument directory) are plain moves and are not recorded.
+- If `fzf` is not installed, a numbered menu is shown instead (single selection).
+
+History is stored in `~/.trash/.restore-index/`, one file per run, with lines of `<original path><TAB><name in ~/.trash>`. Deleting items from `~/.trash` by hand is fine; stale entries are pruned automatically.
+
 ## Exit Codes
 
 - 0: Success
-- 1: Invalid arguments, move failures, or mixed-success runs with at least one failure
+- 1: Invalid arguments, move failures, or mixed-success runs with at least one failure; for `--restore`, a failed item or an aborted restoration
