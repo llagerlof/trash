@@ -52,6 +52,7 @@ Technical notes for automated agents working on this repository.
   - Missing source failure.
   - Self-move guard.
   - Metadata: item mode restored, special bits (sticky kept, stray setgid cleared), recreated parents' modes, existing parents untouched, symlinks, old-format records, failed items keep metadata, owner restore (root only, otherwise skipped).
+  - Numbered fallback menu (no fzf) restores the selection (needs `script` for a pty, otherwise skipped).
   - Restore: recording only for default trash, original/cwd targets, multi-source runs as one entry, grouped labels, missing parent recreation, conflict abort/overwrite, stale record pruning, legacy items option.
 
 ## Compatibility

@@ -1,6 +1,6 @@
 #!/bin/bash
 
-VERSION="1.7.0"
+VERSION="1.7.1"
 
 # A script that safely moves files and directories to a destination folder
 # without overwriting existing items.
@@ -245,7 +245,7 @@ pick_lines() {
     local prompt=$1
     local preview=${2:-}
     local -a lines labels
-    local line choice
+    local line choice picked=""
 
     if [ -n "${TRASH_FZF:-}" ]; then
         bash -c "$TRASH_FZF"
@@ -262,7 +262,8 @@ pick_lines() {
         return 0
     fi
 
-    # Fallback menu when fzf is not installed (single selection)
+    # Fallback menu when fzf is not installed (single selection).
+    # The menu talks to the terminal; only the selection goes to stdout.
     mapfile -t lines
     for line in "${lines[@]}"; do
         labels+=("${line#*$'\t'}")
@@ -270,10 +271,13 @@ pick_lines() {
     PS3="$prompt (number, empty to cancel): "
     select choice in "${labels[@]}"; do
         if [ -n "$choice" ]; then
-            echo "${lines[$((REPLY - 1))]}"
+            picked=${lines[$((REPLY - 1))]}
         fi
         break
     done < /dev/tty >&2
+    if [ -n "$picked" ]; then
+        printf '%s\n' "$picked"
+    fi
 }
 
 # Moves each R_SRC[i] to R_DST[i], asking before replacing existing paths.

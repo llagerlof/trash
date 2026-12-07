@@ -25,7 +25,7 @@ trap 'rm -rf "$workdir"' EXIT
 
 # Version output
 version_output="$($trash_script --version)"
-[ "$version_output" = "Trash 1.7.0" ] || fail "Expected version output to be 'Trash 1.7.0'"
+[ "$version_output" = "Trash 1.7.1" ] || fail "Expected version output to be 'Trash 1.7.1'"
 
 # Bash completion output should be compatible with bash-completion fallback loaders
 completion_output="$($trash_script --print-completion bash)"
@@ -229,6 +229,21 @@ unset STUB_COUNT
 # No legacy option without legacy items
 TRASH_FZF='cat > "'"$workdir"'/menu2"' run_trash --restore </dev/null >/dev/null
 grep -qF "Legacy items" "$workdir/menu2" && fail "Did not expect a legacy option"
+
+# Numbered menu (no fzf) restores the selected entry; needs a terminal
+if script_bin=$(command -v script); then
+    nofzf="$workdir/nofzf-bin"
+    mkdir -p "$nofzf"
+    for c in bash stat mv mkdir dirname basename date mktemp rm chmod chown cat tail cut; do
+        ln -s "$(command -v "$c")" "$nofzf/$c"
+    done
+    echo "menu" > "$rsrc/menu.txt"
+    run_trash "$rsrc/menu.txt" >/dev/null
+    printf '1\n\n' | HOME="$rhome" PATH="$nofzf" "$script_bin" -qec "$trash_script --restore" /dev/null >/dev/null
+    assert_file "$rsrc/menu.txt"
+else
+    echo "SKIP: numbered menu test (requires 'script')"
+fi
 
 # ---- Owner and mode preservation ----
 mhome="$workdir/mhome"
