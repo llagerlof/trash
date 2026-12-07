@@ -26,7 +26,9 @@ Technical notes for automated agents working on this repository.
 ## Restore History
 - Only runs whose destination resolves to `~/.trash` are recorded.
 - One file per run in `~/.trash/.restore-index/` named `<YYYYmmddTHHMMSSns>-XXXXXX` (lexical order = chronological).
-- Format: line 1 `# <YYYY-mm-dd HH:MM:SS>`, then `<absolute original path>\t<item name inside ~/.trash>`.
+- Format: line 1 `# <YYYY-mm-dd HH:MM:SS>`, then `<absolute original path>\t<item name inside ~/.trash>\t<uid:gid:mode of item>\t<uid:gid:mode of each parent, nearest first, `/` excluded>`. Metadata is collected before the move; symlinked parents are recorded as `-`. Lines with only the first two fields (older versions) are still accepted.
+- On restore, `apply_meta` sets owner (`chown -h`) then mode (`chmod`, 5-digit octal so directory setuid/setgid bits are cleared when not recorded; skipped for symlinks) on the restored item and on parent directories recreated by `ensure_parents` (deepest first). Existing parents are never touched; with the current-directory target only the item's metadata is applied. Failures (e.g. chown as non-root) print a warning but the item still counts as restored.
+- Same-filesystem moves are assumed; cross-filesystem ownership loss is out of scope.
 - Paths containing tab/newline are moved but not recorded (warning).
 - Records whose items are all gone are pruned on `--restore`; restored lines are removed and empty records deleted.
 - `.restore-index` is never listed as a legacy item and cannot be trashed.
@@ -49,6 +51,7 @@ Technical notes for automated agents working on this repository.
   - Multi-source invocations.
   - Missing source failure.
   - Self-move guard.
+  - Metadata: item mode restored, special bits (sticky kept, stray setgid cleared), recreated parents' modes, existing parents untouched, symlinks, old-format records, failed items keep metadata, owner restore (root only, otherwise skipped).
   - Restore: recording only for default trash, original/cwd targets, multi-source runs as one entry, grouped labels, missing parent recreation, conflict abort/overwrite, stale record pruning, legacy items option.
 
 ## Compatibility

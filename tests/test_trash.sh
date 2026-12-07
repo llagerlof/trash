@@ -25,7 +25,7 @@ trap 'rm -rf "$workdir"' EXIT
 
 # Version output
 version_output="$($trash_script --version)"
-[ "$version_output" = "Trash 1.6.0" ] || fail "Expected version output to be 'Trash 1.6.0'"
+[ "$version_output" = "Trash 1.7.0" ] || fail "Expected version output to be 'Trash 1.7.0'"
 
 # Bash completion output should be compatible with bash-completion fallback loaders
 completion_output="$($trash_script --print-completion bash)"
@@ -229,5 +229,108 @@ unset STUB_COUNT
 # No legacy option without legacy items
 TRASH_FZF='cat > "'"$workdir"'/menu2"' run_trash --restore </dev/null >/dev/null
 grep -qF "Legacy items" "$workdir/menu2" && fail "Did not expect a legacy option"
+
+# ---- Owner and mode preservation ----
+mhome="$workdir/mhome"
+mtrash="$mhome/.trash"
+mindex="$mtrash/.restore-index"
+m="$workdir/meta"
+mkdir -p "$mhome" "$m"
+
+run_mtrash() {
+    HOME="$mhome" "$trash_script" "$@"
+}
+
+mode_of() {
+    stat -c '%a' -- "$1"
+}
+
+# Item mode changed while in the trash is restored
+echo "x" > "$m/mode.txt"
+chmod 640 "$m/mode.txt"
+run_mtrash "$m/mode.txt" >/dev/null
+grep -qP "^\Q$m/mode.txt\E\tmode.txt\t\d+:\d+:640\t" "$mindex"/* || fail "Expected item metadata in the record"
+chmod 600 "$mtrash/mode.txt"
+echo "" | TRASH_FZF='head -n1' run_mtrash --restore >/dev/null
+[ "$(mode_of "$m/mode.txt")" = "640" ] || fail "Expected file mode 640 after restore"
+
+# Special bits: sticky kept, setgid added in the trash is cleared
+mkdir "$m/sticky" "$m/plain"
+chmod 1750 "$m/sticky"
+chmod 750 "$m/plain"
+run_mtrash "$m/sticky" "$m/plain" -d "$mtrash" >/dev/null
+chmod 750 "$mtrash/sticky"
+chmod g+s "$mtrash/plain"
+echo "" | TRASH_FZF='head -n1' run_mtrash --restore >/dev/null
+[ "$(mode_of "$m/sticky")" = "1750" ] || fail "Expected sticky directory mode 1750"
+[ "$(mode_of "$m/plain")" = "750" ] || fail "Expected setgid bit to be cleared (750)"
+
+# Recreated parents get their original modes
+mkdir -p "$m/p1/p2"
+echo "deep" > "$m/p1/p2/deep.txt"
+chmod 711 "$m/p1/p2"
+chmod 750 "$m/p1"
+run_mtrash "$m/p1/p2/deep.txt" >/dev/null
+chmod 755 "$m/p1" "$m/p1/p2"
+rm -r "$m/p1"
+echo "" | TRASH_FZF='head -n1' run_mtrash --restore >/dev/null
+assert_file "$m/p1/p2/deep.txt"
+[ "$(mode_of "$m/p1")" = "750" ] || fail "Expected recreated parent mode 750"
+[ "$(mode_of "$m/p1/p2")" = "711" ] || fail "Expected recreated parent mode 711"
+
+# Existing parents are left untouched
+mkdir -p "$m/keep"
+chmod 755 "$m/keep"
+echo "k" > "$m/keep/k.txt"
+run_mtrash "$m/keep/k.txt" >/dev/null
+chmod 700 "$m/keep"
+echo "" | TRASH_FZF='head -n1' run_mtrash --restore >/dev/null
+assert_file "$m/keep/k.txt"
+[ "$(mode_of "$m/keep")" = "700" ] || fail "Expected existing parent mode to stay 700"
+
+# Symlinks restore without errors
+ln -s /nonexistent-target "$m/link"
+run_mtrash "$m/link" >/dev/null
+echo "" | TRASH_FZF='head -n1' run_mtrash --restore >/dev/null
+assert_symlink "$m/link"
+[ "$(readlink "$m/link")" = "/nonexistent-target" ] || fail "Expected symlink target to be kept"
+
+# Records without metadata (older format) still restore
+echo "old" > "$mtrash/oldfmt.txt"
+mkdir -p "$mindex"
+printf '# 2020-01-01 00:00:00\n%s\t%s\n' "$m/oldfmt.txt" "oldfmt.txt" > "$mindex/20200101T000000000000000-abcdef"
+echo "" | TRASH_FZF='grep -F 20200101' run_mtrash --restore >/dev/null
+assert_file "$m/oldfmt.txt"
+
+# Items that fail to restore keep their metadata in the record
+mkdir -p "$m/blocked"
+echo "a" > "$m/blocked/a.txt"
+echo "b" > "$m/b.txt"
+run_mtrash "$m/blocked/a.txt" "$m/b.txt" >/dev/null
+rmdir "$m/blocked"
+echo "file" > "$m/blocked"
+if echo "" | TRASH_FZF='head -n1' run_mtrash --restore >/dev/null 2>&1; then
+    fail "Expected restore with a blocked parent to fail"
+fi
+assert_file "$m/b.txt"
+grep -qP "^\Q$m/blocked/a.txt\E\ta.txt\t\d+:\d+:\d+\t" "$mindex"/* || fail "Expected remaining entry to keep its metadata"
+rm "$m/blocked"
+echo "" | TRASH_FZF='head -n1' run_mtrash --restore >/dev/null
+assert_file "$m/blocked/a.txt"
+
+# Owner is restored (requires root)
+if [ "$(id -u)" -eq 0 ]; then
+    mkdir -p "$m/owned"
+    echo "o" > "$m/owned/o.txt"
+    chown 1234:1234 "$m/owned" "$m/owned/o.txt"
+    run_mtrash "$m/owned/o.txt" >/dev/null
+    chown 0:0 "$mtrash/o.txt"
+    rmdir "$m/owned"
+    echo "" | TRASH_FZF='head -n1' run_mtrash --restore >/dev/null
+    [ "$(stat -c '%u:%g' "$m/owned/o.txt")" = "1234:1234" ] || fail "Expected owner 1234:1234 on restored file"
+    [ "$(stat -c '%u:%g' "$m/owned")" = "1234:1234" ] || fail "Expected owner 1234:1234 on recreated parent"
+else
+    echo "SKIP: owner restore test (requires root)"
+fi
 
 echo "OK"

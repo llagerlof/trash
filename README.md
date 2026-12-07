@@ -160,12 +160,14 @@ trash --restore
 - Use `TAB` to select several entries; the preview shows every path in the entry.
 - For each entry you are asked whether to restore to the **original location** (default) or to the **current directory**.
 - Missing parent directories are recreated.
+- Owner and permissions are preserved: restored items, and any parent directories that had to be recreated, get the owner, group and mode (including setuid/setgid/sticky bits) they had when they were trashed, even if they were changed while in the trash. Existing parent directories are never modified. Restoring a different owner requires root; otherwise a warning is shown. This assumes `~/.trash` is on the same filesystem as the trashed items.
+- Running with `sudo` (or as root) uses root's own trash (`/root/.trash`); restore those items with `sudo trash --restore`.
 - If a destination already exists, you are asked to **abort** (default) or **overwrite**. Overwriting never deletes anything: the existing item is moved to the trash first (and can itself be restored).
 - Items trashed before this feature existed have no history. When there are any, the first option is `[Legacy items without history (N)]`; choosing it lists them, and the selected ones are restored to the current directory.
 - Runs with a custom destination (`-d dir` or a last-argument directory) are plain moves and are not recorded.
 - If `fzf` is not installed, a numbered menu is shown instead (single selection).
 
-History is stored in `~/.trash/.restore-index/`, one file per run, with lines of `<original path><TAB><name in ~/.trash>`. Deleting items from `~/.trash` by hand is fine; stale entries are pruned automatically.
+History is stored in `~/.trash/.restore-index/`, one file per run, with lines of `<original path><TAB><name in ~/.trash><TAB><uid:gid:mode of the item><TAB><uid:gid:mode of each parent, nearest first>`. Records written by older versions (without the metadata fields) are still restored. Deleting items from `~/.trash` by hand is fine; stale entries are pruned automatically.
 
 ## Exit Codes
 

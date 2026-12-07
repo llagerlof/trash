@@ -1,6 +1,6 @@
 #!/bin/bash
 
-VERSION="1.6.0"
+VERSION="1.7.0"
 
 # A script that safely moves files and directories to a destination folder
 # without overwriting existing items.
@@ -73,20 +73,109 @@ abs_path() {
     fi
 }
 
+# Prints "uid:gid:mode" of $1 (octal mode with special bits) without
+# following symlinks.
+get_meta() {
+    stat -c '%u:%g:%a' -- "$1" 2>/dev/null || stat -f '%u:%g:%Mp%Lp' -- "$1" 2>/dev/null
+}
+
+# Prints the metadata of absolute path $1 followed by that of each parent
+# directory (nearest first, "/" excluded), tab separated. Parents that are
+# symlinks are recorded as "-" so they are never recreated with their mode.
+collect_meta() {
+    local path=$1
+    local meta out
+    out=$(get_meta "$path") || return 1
+    path=$(dirname -- "$path")
+    while [ "$path" != "/" ] && [ "$path" != "." ]; do
+        if [ -L "$path" ]; then
+            meta="-"
+        else
+            meta=$(get_meta "$path") || return 1
+        fi
+        out+=$'\t'"$meta"
+        path=$(dirname -- "$path")
+    done
+    printf '%s' "$out"
+}
+
+# Sets owner and mode of $1 to the recorded "uid:gid:mode" in $2.
+# Returns 1 (with a warning) if they could not be restored.
+apply_meta() {
+    local path=$1
+    local meta=$2
+    local current uid gid mode ok=1
+
+    [[ "$meta" =~ ^[0-9]+:[0-9]+:[0-7]+$ ]] || return 0
+    current=$(get_meta "$path") || return 0
+    [ "$current" = "$meta" ] && return 0
+
+    IFS=: read -r uid gid mode <<< "$meta"
+    if [ "${current%:*}" != "$uid:$gid" ]; then
+        chown -h -- "$uid:$gid" "$path" 2>/dev/null || ok=0
+    fi
+    # chmod after chown, which may clear setuid/setgid bits. Five digits so
+    # setuid/setgid bits of directories are cleared too when not recorded.
+    if [ ! -L "$path" ]; then
+        chmod -- "$(printf '%05o' "$((8#$mode))")" "$path" 2>/dev/null || ok=0
+    fi
+
+    if [ $ok -eq 0 ]; then
+        echo "Warning: could not restore owner/mode of $path ($meta); run the restore as root"
+        return 1
+    fi
+    return 0
+}
+
+# Creates the missing parent directories of $1. $2 holds the recorded
+# metadata of the parents (nearest first, tab separated). Sets CREATED_DIRS
+# and CREATED_METAS, deepest first, for the directories it created.
+ensure_parents() {
+    local dst=$1
+    local pmeta=$2
+    local -a dirs=() metas=()
+    local dir k
+
+    CREATED_DIRS=()
+    CREATED_METAS=()
+    [ -n "$pmeta" ] && IFS=$'\t' read -r -a metas <<< "$pmeta"
+
+    dir=$(dirname -- "$dst")
+    while [ "$dir" != "/" ] && [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
+        dirs+=("$dir")
+        dir=$(dirname -- "$dir")
+    done
+
+    for ((k = ${#dirs[@]} - 1; k >= 0; k--)); do
+        mkdir -- "${dirs[$k]}" || return 1
+        CREATED_DIRS=("${dirs[$k]}" "${CREATED_DIRS[@]}")
+        CREATED_METAS=("${metas[$k]:-}" "${CREATED_METAS[@]}")
+    done
+    return 0
+}
+
 # Restore history: one record file per run in $INDEX_DIR.
-# Line 1: "# <date>", then "<original absolute path>\t<name inside trash>".
+# Line 1: "# <date>", then
+# "<original absolute path>\t<name inside trash>[\t<item meta>\t<parent meta>...]"
+# where each meta is "uid:gid:mode" (parents nearest first, "/" excluded).
 RUN_ENTRIES=()
 
 record_add() {
     local original=$1
     local name=$2
+    local meta=${3:-}
+    local entry
     case "$original$name" in
         *$'\t'*|*$'\n'*)
             echo "Warning: not recording restore history for a path with a tab or newline: $original"
             return
             ;;
     esac
-    RUN_ENTRIES+=("$original"$'\t'"$name")
+    entry="$original"$'\t'"$name"
+    if [ -n "$meta" ]; then
+        entry+=$'\t'"$meta"
+    fi
+    RUN_ENTRIES+=("$entry")
 }
 
 record_flush() {
@@ -191,7 +280,7 @@ pick_lines() {
 # Replaced paths are moved to the trash (recorded as a new run).
 # Sets R_OK[i]=1 for each restored item. Returns 1 if the user aborted.
 restore_items() {
-    local i dst answer original
+    local i k dst answer original meta
     local -a conflicts=()
     R_OK=()
 
@@ -220,9 +309,10 @@ restore_items() {
 
         for i in "${conflicts[@]}"; do
             original=${R_DST[$i]}
+            meta=$(collect_meta "$original")
             if move_to_dest "$original" "$TRASH_DIR"; then
                 echo "Moved existing $original to $MOVED_PATH"
-                record_add "$original" "$(basename -- "$MOVED_PATH")"
+                record_add "$original" "$(basename -- "$MOVED_PATH")" "$meta"
             else
                 echo "Failed to move existing $original to the trash"
             fi
@@ -237,10 +327,16 @@ restore_items() {
             ((restore_failures++))
             continue
         fi
-        if mkdir -p -- "$(dirname -- "$dst")" && mv -- "${R_SRC[$i]}" "$dst"; then
+        if ensure_parents "$dst" "${R_PMETA[$i]:-}" && mv -- "${R_SRC[$i]}" "$dst"; then
             echo "Restored $dst"
             R_OK[$i]=1
             ((restore_successes++))
+            # Item first, then the recreated parents deepest first, so a
+            # restrictive parent mode never blocks the changes below it
+            apply_meta "$dst" "${R_META[$i]:-}"
+            for k in "${!CREATED_DIRS[@]}"; do
+                apply_meta "${CREATED_DIRS[$k]}" "${CREATED_METAS[$k]}"
+            done
         else
             echo "Failed to restore: $dst"
             ((restore_failures++))
@@ -282,11 +378,32 @@ make_label() {
     fi
 }
 
+# Splits a record line into E_ORIGINAL, E_NAME and E_META (item meta) and
+# E_PMETA (parent metas, tab separated). Returns 1 for a malformed line.
+parse_entry() {
+    local line=$1
+    local rest
+    [[ "$line" == *$'\t'* ]] || return 1
+    E_ORIGINAL=${line%%$'\t'*}
+    rest=${line#*$'\t'}
+    E_NAME=${rest%%$'\t'*}
+    E_META=""
+    E_PMETA=""
+    if [[ "$rest" == *$'\t'* ]]; then
+        rest=${rest#*$'\t'}
+        E_META=${rest%%$'\t'*}
+        if [[ "$rest" == *$'\t'* ]]; then
+            E_PMETA=${rest#*$'\t'}
+        fi
+    fi
+    return 0
+}
+
 restore_record() {
     local id=$1
     local record="$INDEX_DIR/$id"
-    local header line original name answer i
-    local -a originals=() names=() keep=()
+    local header line answer i
+    local -a originals=() names=() lines=() metas=() pmetas=() keep=()
 
     if [ ! -f "$record" ]; then
         echo "Restore record not found: $id"
@@ -297,16 +414,17 @@ restore_record() {
     {
         IFS= read -r header
         while IFS= read -r line; do
-            [[ "$line" == *$'\t'* ]] || continue
-            original=${line%%$'\t'*}
-            name=${line#*$'\t'}
-            if [ ! -e "$TRASH_DIR/$name" ] && [ ! -L "$TRASH_DIR/$name" ]; then
-                echo "No longer in the trash: $original"
+            parse_entry "$line" || continue
+            if [ ! -e "$TRASH_DIR/$E_NAME" ] && [ ! -L "$TRASH_DIR/$E_NAME" ]; then
+                echo "No longer in the trash: $E_ORIGINAL"
                 ((restore_failures++))
                 continue
             fi
-            originals+=("$original")
-            names+=("$name")
+            originals+=("$E_ORIGINAL")
+            names+=("$E_NAME")
+            metas+=("$E_META")
+            pmetas+=("$E_PMETA")
+            lines+=("$line")
         done
     } < "$record"
 
@@ -321,14 +439,19 @@ restore_record() {
 
     R_SRC=()
     R_DST=()
+    R_META=()
+    R_PMETA=()
     for i in "${!names[@]}"; do
         R_SRC+=("$TRASH_DIR/${names[$i]}")
+        R_META+=("${metas[$i]}")
         case "$answer" in
             c|C|current)
                 R_DST+=("$PWD/$(basename -- "${originals[$i]}")")
+                R_PMETA+=("")
                 ;;
             *)
                 R_DST+=("${originals[$i]}")
+                R_PMETA+=("${pmetas[$i]}")
                 ;;
         esac
     done
@@ -337,7 +460,7 @@ restore_record() {
 
     for i in "${!names[@]}"; do
         if [ -z "${R_OK[$i]:-}" ]; then
-            keep+=("${originals[$i]}"$'\t'"${names[$i]}")
+            keep+=("${lines[$i]}")
         fi
     done
 
@@ -357,6 +480,8 @@ restore_legacy() {
 
     R_SRC=()
     R_DST=()
+    R_META=()
+    R_PMETA=()
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         name=${line%%$'\t'*}
@@ -388,12 +513,10 @@ restore_main() {
         {
             IFS= read -r header
             while IFS= read -r line; do
-                [[ "$line" == *$'\t'* ]] || continue
-                original=${line%%$'\t'*}
-                name=${line#*$'\t'}
-                referenced["$name"]=1
-                if [ -e "$TRASH_DIR/$name" ] || [ -L "$TRASH_DIR/$name" ]; then
-                    originals+=("$original")
+                parse_entry "$line" || continue
+                referenced["$E_NAME"]=1
+                if [ -e "$TRASH_DIR/$E_NAME" ] || [ -L "$TRASH_DIR/$E_NAME" ]; then
+                    originals+=("$E_ORIGINAL")
                 fi
             done
         } < "$record"
@@ -610,11 +733,15 @@ for src in "${sources[@]}"; do
     fi
 
     original=$(abs_path "$src")
+    meta=""
+    if [ $record_run -eq 1 ] && [ -n "$original" ]; then
+        meta=$(collect_meta "$original")
+    fi
     if move_to_dest "$src" "$dest"; then
         echo "Moved to $MOVED_PATH"
         ((success_count++))
         if [ $record_run -eq 1 ] && [ -n "$original" ]; then
-            record_add "$original" "$(basename -- "$MOVED_PATH")"
+            record_add "$original" "$(basename -- "$MOVED_PATH")" "$meta"
         fi
     else
         echo "Failed to move: $src"
