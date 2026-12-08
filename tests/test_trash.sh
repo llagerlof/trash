@@ -25,7 +25,7 @@ trap 'rm -rf "$workdir"' EXIT
 
 # Version output
 version_output="$($trash_script --version)"
-[ "$version_output" = "Trash 1.7.1" ] || fail "Expected version output to be 'Trash 1.7.1'"
+[ "$version_output" = "Trash 2.0.0" ] || fail "Expected version output to be 'Trash 2.0.0'"
 
 # Bash completion output should be compatible with bash-completion fallback loaders
 completion_output="$($trash_script --print-completion bash)"
@@ -44,42 +44,42 @@ mkdir -p "$src_dir" "$dest_dir"
 
 echo "hello" > "$dest_dir/report.tar.gz"
 echo "data" > "$src_dir/report.tar.gz"
-"$trash_script" "$src_dir/report.tar.gz" "$dest_dir" >/dev/null
+"$trash_script" "$src_dir/report.tar.gz" -d "$dest_dir" >/dev/null
 assert_file "$dest_dir/report.tar-2.gz"
 
 # File conflict should continue escalating suffixes
 echo "hello again" > "$dest_dir/report.tar-2.gz"
 echo "data again" > "$src_dir/report.tar.gz"
-"$trash_script" "$src_dir/report.tar.gz" "$dest_dir" >/dev/null
+"$trash_script" "$src_dir/report.tar.gz" -d "$dest_dir" >/dev/null
 assert_file "$dest_dir/report.tar-3.gz"
 
 # Dotfile conflict should preserve the leading dot
 echo "original" > "$dest_dir/.bashrc"
 echo "replacement" > "$src_dir/.bashrc"
-"$trash_script" "$src_dir/.bashrc" "$dest_dir" >/dev/null
+"$trash_script" "$src_dir/.bashrc" -d "$dest_dir" >/dev/null
 assert_file "$dest_dir/.bashrc-2"
 
 # Directory conflict
 mkdir -p "$src_dir/project"
 mkdir -p "$dest_dir/project"
-"$trash_script" "$src_dir/project" "$dest_dir" >/dev/null
+"$trash_script" "$src_dir/project" -d "$dest_dir" >/dev/null
 assert_dir "$dest_dir/project-2"
 
 # Symlink handling
 ln -s "$dest_dir/project-2" "$src_dir/link"
-"$trash_script" "$src_dir/link" "$dest_dir" >/dev/null
+"$trash_script" "$src_dir/link" -d "$dest_dir" >/dev/null
 assert_symlink "$dest_dir/link"
 
 # Symlink collisions should use the same suffix behavior
 ln -s "$dest_dir/project" "$dest_dir/.env"
 ln -s "$dest_dir/project-2" "$src_dir/.env"
-"$trash_script" "$src_dir/.env" "$dest_dir" >/dev/null
+"$trash_script" "$src_dir/.env" -d "$dest_dir" >/dev/null
 assert_symlink "$dest_dir/.env-2"
 
 # Multi-source with destination
 echo "x" > "$src_dir/a.txt"
 echo "y" > "$src_dir/b.txt"
-"$trash_script" "$src_dir/a.txt" "$src_dir/b.txt" "$dest_dir" >/dev/null
+"$trash_script" "$src_dir/a.txt" "$src_dir/b.txt" -d "$dest_dir" >/dev/null
 assert_file "$dest_dir/a.txt"
 assert_file "$dest_dir/b.txt"
 
@@ -89,19 +89,27 @@ mkdir -p "$single_dir"
 HOME="$workdir/home" "$trash_script" "$single_dir" >/dev/null
 assert_dir "$workdir/home/.trash/single-dir"
 
+# A trailing existing directory is a source, not a destination (use -d)
+echo "z" > "$src_dir/c.txt"
+mkdir -p "$src_dir/last-dir"
+HOME="$workdir/home" "$trash_script" "$src_dir/c.txt" "$src_dir/last-dir" >/dev/null
+assert_file "$workdir/home/.trash/c.txt"
+assert_dir "$workdir/home/.trash/last-dir"
+[ ! -e "$src_dir/last-dir" ] || fail "Expected trailing directory to be trashed"
+
 # Missing source should fail
-if "$trash_script" "$src_dir/does-not-exist" "$dest_dir" >/dev/null 2>&1; then
+if "$trash_script" "$src_dir/does-not-exist" -d "$dest_dir" >/dev/null 2>&1; then
     fail "Expected missing source to fail"
 fi
 
 # Symlink target missing (broken symlink) should still move as link
 ln -s "$src_dir/missing-target" "$src_dir/broken"
-"$trash_script" "$src_dir/broken" "$dest_dir" >/dev/null
+"$trash_script" "$src_dir/broken" -d "$dest_dir" >/dev/null
 assert_symlink "$dest_dir/broken"
 
 # Self-move guard
 mkdir -p "$src_dir/tree/sub"
-if "$trash_script" "$src_dir/tree" "$src_dir/tree/sub" >/dev/null 2>&1; then
+if "$trash_script" "$src_dir/tree" -d "$src_dir/tree/sub" >/dev/null 2>&1; then
     fail "Expected self-move guard to fail"
 fi
 
@@ -126,7 +134,7 @@ record_count() {
 
 # Custom destination is not recorded
 echo "x" > "$rsrc/custom.txt"
-run_trash "$rsrc/custom.txt" "$dest_dir" >/dev/null
+run_trash "$rsrc/custom.txt" -d "$dest_dir" >/dev/null
 [ ! -d "$rindex" ] || [ "$(record_count)" -eq 0 ] || fail "Expected custom destination not to be recorded"
 
 # Default trash records absolute original paths (relative source resolved)

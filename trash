@@ -1,6 +1,6 @@
 #!/bin/bash
 
-VERSION="1.7.1"
+VERSION="2.0.0"
 
 # A script that safely moves files and directories to a destination folder
 # without overwriting existing items.
@@ -193,13 +193,13 @@ record_flush() {
 usage() {
     echo "Trash $VERSION"
     echo "This cli program moves files/directories to ~/.trash/"
-    echo "If a destination is specified, move the item to that destination instead of ~/.trash/"
+    echo "Use -d to move the items to another destination instead of ~/.trash/"
     echo "> Usage example:"
     echo "  $ trash oldfile.txt"
     echo "  $ trash /the/full/path/that_undesired_directory"
     echo "  $ trash --restore"
     echo "> Syntax:"
-    echo "  $ trash <source>... [destination_directory]"
+    echo "  $ trash <source>..."
     echo "  $ trash <source>... -d destination_directory"
     echo "  $ trash --restore"
     echo "  $ trash -h|--help"
@@ -660,20 +660,7 @@ fi
 if [ -n "$specified_dest" ]; then
     dest="$specified_dest"
 else
-    last_index=$((${#sources[@]} - 1))
-    last_source="${sources[$last_index]}"
-    if [ ${#sources[@]} -gt 1 ] && [ -d "$last_source" ]; then
-        dest="$last_source"
-        unset 'sources[$last_index]'
-    else
-        dest="$TRASH_DIR"
-    fi
-fi
-
-if [ ${#sources[@]} -eq 0 ]; then
-    echo "Error: No source files or directories specified"
-    usage
-    exit 1
+    dest="$TRASH_DIR"
 fi
 
 # Create or validate destination directory

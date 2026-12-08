@@ -7,7 +7,7 @@ Technical notes for automated agents working on this repository.
 - Name collisions are resolved by appending numeric suffixes (`-2`, `-3`, ...). For files and symlinks, the suffix is inserted before the extension when present; single-dot hidden names like `.bashrc` become `.bashrc-2`.
 
 ## Command Behavior
-- Usage: `./trash <source>... [destination_directory]`
+- Usage: `./trash <source>...`
 - Usage: `./trash <source>... -d destination_directory`
 - `-h`/`--help` prints usage and exits.
 - `--restore` lists recorded runs (newest first, one entry per invocation) in `fzf` and restores the selected ones. Selector can be overridden with the `TRASH_FZF` env var (used by tests); without `fzf` a Bash `select` menu is used.
@@ -17,10 +17,9 @@ Technical notes for automated agents working on this repository.
   - Prompts read stdin; the selection loop uses fd 3 so prompts are not consumed.
 - `--version` prints the current version and exits.
 - Literal source names that look like options must be passed with a path prefix such as `./-h`, `./--help`, or `./-d`.
-- If more than one source is provided and the last argument is an existing directory, it is treated as the destination and all preceding arguments are sources.
+- A custom destination can only be set with `-d`; without it every argument is a source (a trailing existing directory is trashed, not used as destination). The positional destination was removed in 2.0.0.
 - If no destination is provided, the script uses `~/.trash` and creates it if missing.
 - If a destination is provided, it must already exist.
-- `-d` explicitly sets the destination directory.
 - Multiple sources are supported in a single invocation.
 
 ## Restore History
@@ -51,6 +50,7 @@ Technical notes for automated agents working on this repository.
   - Multi-source invocations.
   - Missing source failure.
   - Self-move guard.
+  - Trailing directory argument is trashed (no positional destination).
   - Metadata: item mode restored, special bits (sticky kept, stray setgid cleared), recreated parents' modes, existing parents untouched, symlinks, old-format records, failed items keep metadata, owner restore (root only, otherwise skipped).
   - Numbered fallback menu (no fzf) restores the selection (needs `script` for a pty, otherwise skipped).
   - Restore: recording only for default trash, original/cwd targets, multi-source runs as one entry, grouped labels, missing parent recreation, conflict abort/overwrite, stale record pruning, legacy items option.

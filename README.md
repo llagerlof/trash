@@ -73,7 +73,7 @@ sudo chmod +x /usr/local/bin/trash
 ## Usage
 
 ```bash
-./trash <source>... [destination_directory]
+./trash <source>...
 ./trash <source>... -d destination_directory
 ./trash --restore
 ./trash -h|--help
@@ -85,12 +85,11 @@ sudo chmod +x /usr/local/bin/trash
 
 - `source`: One or more files/directories (and symlinks) you want to move
   - Filenames that look like options must be passed with a path prefix, for example `./-h`, `./--help`, or `./-d`
-- `destination_directory`: (Optional) The directory where you want to move the sources
+- `-d destination_directory`: (Optional) The directory where you want to move the sources
   - If not provided, the script will use `~/.trash` in your home directory
   - If `~/.trash` does not exist, it will be created automatically
   - If provided, it must already exist
-  - If the last argument is an existing directory, it is treated as the destination
-- `-d destination_directory`: (Optional) Explicitly sets the destination directory
+  - Without `-d`, every argument is a source, including a last argument that is an existing directory
 - `--restore`: Interactively restore items from `~/.trash` (see [Restoring](#restoring))
 - `--print-completion bash`: Prints a Bash completion definition. This is useful on systems where `bash-completion` auto-loads completions for commands named `trash`.
 
@@ -101,13 +100,10 @@ sudo chmod +x /usr/local/bin/trash
 trash document.txt
 
 # Move files to a specific location
-trash document.txt photo.jpg ~/old/
+trash document.txt photo.jpg -d ~/old/
 
 # Move a directory to a specific location
-trash project_folder ~/archived/
-
-# Move files to a specific location using -d
-trash document.txt photo.jpg -d ~/old/
+trash project_folder -d ~/archived/
 
 # Move a directory to the default trash directory (~/.trash)
 trash project_folder
@@ -164,7 +160,7 @@ trash --restore
 - Running with `sudo` (or as root) uses root's own trash (`/root/.trash`); restore those items with `sudo trash --restore`.
 - If a destination already exists, you are asked to **abort** (default) or **overwrite**. Overwriting never deletes anything: the existing item is moved to the trash first (and can itself be restored).
 - Items trashed before this feature existed have no history. When there are any, the first option is `[Legacy items without history (N)]`; choosing it lists them, and the selected ones are restored to the current directory.
-- Runs with a custom destination (`-d dir` or a last-argument directory) are plain moves and are not recorded.
+- Runs with a custom destination (`-d dir`) are plain moves and are not recorded.
 - If `fzf` is not installed, a numbered menu is shown instead (single selection).
 
 History is stored in `~/.trash/.restore-index/`, one file per run, with lines of `<original path><TAB><name in ~/.trash><TAB><uid:gid:mode of the item><TAB><uid:gid:mode of each parent, nearest first>`. Records written by older versions (without the metadata fields) are still restored. Deleting items from `~/.trash` by hand is fine; stale entries are pruned automatically.
