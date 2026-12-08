@@ -1,19 +1,12 @@
 # Trash Utility
 
-A Bash script that safely moves files and directories to a destination folder without overwriting existing items.
-
-## Purpose
-
-This utility works similar to a "trash" or "safe move" operation, ensuring that when files or directories are moved to a destination, they will never overwrite existing items with the same name. Instead, the script automatically renames them by adding a numerical suffix.
+A recycle bin for the terminal.
 
 ## Features
 
-- Moves both files and directories
-- Handles name conflicts by adding numerical suffixes (2, 3, 4, etc.)
-- Preserves file extensions when renaming
-- Uses a default trash location if no destination is specified
-- Provides informative error messages
-- Remembers where trashed items came from and restores them with `trash --restore` (interactive picker via `fzf`)
+- Moves both files and directories.
+- Uses a default trash location  (`~/.trash/`) if no destination is specified.
+- Remembers where trashed items came from and restores them with `trash --restore` (interactive picker via `fzf`, optional). Also restores with the original owner and permissions, even if used with `sudo`.
 
 ## Installation
 
